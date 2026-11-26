@@ -2,7 +2,6 @@ import sys
 from pathlib import Path
 import logging
 import math
-import time
 
 # Ensure project root is importable (so "Instances" resolves)
 ROOT = Path(__file__).resolve().parent
@@ -355,9 +354,35 @@ if __name__ == "__main__":
         regime = instance_spec["regime"]
         seed = instance_spec["seed"]
 
+        print("\n" + "#" * 80)
+        print(f"INSTANCE: {instance_file.name}")
+        print("#" * 80)
+
+        # ---------------------------------------------------------------------
+        # Determine normalization bounds ONCE for this instance
+        # ---------------------------------------------------------------------
+        normalization_instance = read_instance_data_from_json(instance_file)
+
+        print(f"Computing normalization bounds for {normalization_instance.instance_name} ...")
+        determine_normalization_bounds(normalization_instance)
+
+        normalization_bounds = extract_normalization_bounds(normalization_instance)
+        instance_name = normalization_instance.instance_name
+        print(
+            "Normalization bounds:"
+            f"\n  Emission min = {normalization_bounds['emission_min']}"
+            f"\n  Emission max = {normalization_bounds['emission_max']}"
+            f"\n  Cost min     = {normalization_bounds['cost_min']}"
+            f"\n  Cost max     = {normalization_bounds['cost_max']}"
+        )
+
+        # Metadata itself is identical across the configurations.
+        instance_metadata = read_instance_metadata_from_json(instance_file)
+
         # ---------------------------------------------------------------------
         # Run the algorithm configurations
         # ---------------------------------------------------------------------
+
         method_tag = get_method_tag(
             sos1_cuts=(FIXED_ALGORITHM_CONFIG["sos1_cuts"]),
             primal_dual_strenghtening=(FIXED_ALGORITHM_CONFIG["primal_dual_strenghtening"]),
@@ -367,99 +392,84 @@ if __name__ == "__main__":
             analytical_dual_bound_margin=(FIXED_ALGORITHM_CONFIG["analytical_dual_bound_margin"]),
         )
 
-        instance_name = instance_file.stem
         print("\n" + "=" * 80)
         print(f"RUN {run_number:03d}/{n_instances}: {instance_name} | {method_tag}")
         print("=" * 80)
 
+        # ---------------------------------------------------------------------
+        # Reload a pristine instance for every run.
+        #
+        # run_yue_decomposition() modifies some algorithm-dependent attributes
+        # ---------------------------------------------------------------------
+        instance = read_instance_data_from_json(instance_file)
+        apply_normalization_bounds(instance, normalization_bounds)
+
+        # ---------------------------------------------------------------------
+        # Logging
+        # ---------------------------------------------------------------------
+
+        log_path, run_dir = setup_logger(
+            instance_name=instance.instance_name,
+            instance_size_class=instance.instance_size_class,
+            instance_regime=instance.instance_regime,
+            method_tag=method_tag,
+        )
+
+        effective_dual_bigM = configure_dual_bounds(
+            instance,
+            use_analytical_dual_bounds=(FIXED_ALGORITHM_CONFIG["use_analytical_dual_bounds"]),
+            bigM_duals=(FIXED_ALGORITHM_CONFIG["bigM_duals"]),
+            analytical_dual_bound_margin=(FIXED_ALGORITHM_CONFIG["analytical_dual_bound_margin"]),
+        )
+
+        logging.info("=" * 80)
+        logging.info("COMPUTATIONAL STUDY - BENCHMARK")
+        logging.info("=" * 80)
+        logging.info(f"Overall run: {run_number}/{n_instances}")
+        logging.info(f"Configuration: {method_tag}")
+        logging.info(f"Instance file: {instance_file}")
+        logging.info("=" * 80)
+
+        logging.info(f"Yue-KKT Decomposition Algorithm started. Log: {log_path}")
+        logging.info(f"Infeasible SP2 IIS-files will be saved to {run_dir / 'SP2_IIS'}")
+
+        log_run_metadata(
+            mp_normal_time_limit=(FIXED_ALGORITHM_CONFIG["mp_normal_time_limit"]),
+            mp_polish_time_limit=(FIXED_ALGORITHM_CONFIG["mp_polish_time_limit"]),
+            sp1_max_time=(FIXED_ALGORITHM_CONFIG["sp1_max_time"]),
+            sp2_max_time=(FIXED_ALGORITHM_CONFIG["sp2_max_time"]),
+            threads=(FIXED_ALGORITHM_CONFIG["threads"]),
+            lb_stall_trigger=(FIXED_ALGORITHM_CONFIG["lb_stall_trigger"]),
+            mip_gap=(FIXED_ALGORITHM_CONFIG["mip_gap"]),
+            Xi=FIXED_ALGORITHM_CONFIG["Xi"],
+            max_iterations=(FIXED_ALGORITHM_CONFIG["max_iterations"]),
+            total_runtime=(FIXED_ALGORITHM_CONFIG["total_time_limit"]),
+            shutdown_buffer=(FIXED_ALGORITHM_CONFIG["shutdown_buffer"]),
+            weight_env=(FIXED_ALGORITHM_CONFIG["weight_env"]),
+            weight_mon=(FIXED_ALGORITHM_CONFIG["weight_mon"]),
+            objective_scale=(FIXED_ALGORITHM_CONFIG["objective_scale"]),
+            sos1_cuts=(FIXED_ALGORITHM_CONFIG["sos1_cuts"]),
+            primal_dual_strenghtening=(FIXED_ALGORITHM_CONFIG["primal_dual_strenghtening"]),
+            bigM_duals=(FIXED_ALGORITHM_CONFIG["bigM_duals"]),
+            use_analytical_dual_bounds=(FIXED_ALGORITHM_CONFIG["use_analytical_dual_bounds"]),
+            analytical_dual_bound_margin=(FIXED_ALGORITHM_CONFIG["analytical_dual_bound_margin"]),
+            effective_dual_bigM=effective_dual_bigM,
+            bound_cutoff=FIXED_ALGORITHM_CONFIG["bound_cutoff"],
+            cutoff_bound_tolerance=(FIXED_ALGORITHM_CONFIG["cutoff_bound_tolerance"]),
+        )
+
+        logging.info("")
+        log_instance_metadata(instance_metadata)
+
+        # ---------------------------------------------------------------------
+        # Decomposition
+        # ---------------------------------------------------------------------
+        decomposition_config = {
+            key: value
+            for key, value in FIXED_ALGORITHM_CONFIG.items()
+            if key not in {"bigM_duals","analytical_dual_bound_margin"}     # both arguments are not within run_yue_decomposition, thatswhy filter them
+        }
         try:
-            # ---------------------------------------------------------------------
-            # Logging
-            # ---------------------------------------------------------------------
-
-            log_path, run_dir = setup_logger(
-                instance_name=instance_name,
-                instance_size_class=size_class,
-                instance_regime=regime,
-                method_tag=method_tag,
-            )
-
-            logging.info("=" * 80)
-            logging.info("COMPUTATIONAL STUDY - BENCHMARK (BIG-M)")
-            logging.info("=" * 80)
-            logging.info(f"Overall run: {run_number}/{n_instances}")
-            logging.info(f"Instance file: {instance_file}")
-            logging.info(f"Configuration: {method_tag}")
-            logging.info(f"Output folder: {run_dir}")
-            logging.info("=" * 80)
-
-            instance_metadata = read_instance_metadata_from_json(instance_file)
-            log_instance_metadata(instance_metadata)
-
-            # -------------------------------------------------------------
-            # Normalization: its messages and failures are now logged.
-            # This step remains OUTSIDE the decomposition runtime budget.
-            # -------------------------------------------------------------
-            normalization_instance = read_instance_data_from_json(instance_file)
-
-            logging.info(f"Computing normalization bounds for {instance_name} ...")
-            normalization_start = time.perf_counter()
-            determine_normalization_bounds(normalization_instance)
-            normalization_runtime = time.perf_counter() - normalization_start
-            normalization_bounds = extract_normalization_bounds(normalization_instance)
-
-            logging.info("Normalization completed in %.2f s", normalization_runtime)
-            for key, value in normalization_bounds.items():
-                logging.info("  %s: %.10g", key, value)
-
-            # Keep a fresh instance for decomposition, as in the original script.
-            instance = read_instance_data_from_json(instance_file)
-            apply_normalization_bounds(instance, normalization_bounds)
-
-            effective_dual_bigM = configure_dual_bounds(
-                instance,
-                use_analytical_dual_bounds=(FIXED_ALGORITHM_CONFIG["use_analytical_dual_bounds"]),
-                bigM_duals=(FIXED_ALGORITHM_CONFIG["bigM_duals"]),
-                analytical_dual_bound_margin=(FIXED_ALGORITHM_CONFIG["analytical_dual_bound_margin"]),
-            )
-
-            log_run_metadata(
-                mp_normal_time_limit=(FIXED_ALGORITHM_CONFIG["mp_normal_time_limit"]),
-                mp_polish_time_limit=(FIXED_ALGORITHM_CONFIG["mp_polish_time_limit"]),
-                sp1_max_time=(FIXED_ALGORITHM_CONFIG["sp1_max_time"]),
-                sp2_max_time=(FIXED_ALGORITHM_CONFIG["sp2_max_time"]),
-                threads=(FIXED_ALGORITHM_CONFIG["threads"]),
-                lb_stall_trigger=(FIXED_ALGORITHM_CONFIG["lb_stall_trigger"]),
-                mip_gap=(FIXED_ALGORITHM_CONFIG["mip_gap"]),
-                Xi=FIXED_ALGORITHM_CONFIG["Xi"],
-                max_iterations=(FIXED_ALGORITHM_CONFIG["max_iterations"]),
-                total_runtime=(FIXED_ALGORITHM_CONFIG["total_time_limit"]),
-                shutdown_buffer=(FIXED_ALGORITHM_CONFIG["shutdown_buffer"]),
-                weight_env=(FIXED_ALGORITHM_CONFIG["weight_env"]),
-                weight_mon=(FIXED_ALGORITHM_CONFIG["weight_mon"]),
-                objective_scale=(FIXED_ALGORITHM_CONFIG["objective_scale"]),
-                sos1_cuts=(FIXED_ALGORITHM_CONFIG["sos1_cuts"]),
-                primal_dual_strenghtening=(FIXED_ALGORITHM_CONFIG["primal_dual_strenghtening"]),
-                bigM_duals=(FIXED_ALGORITHM_CONFIG["bigM_duals"]),
-                use_analytical_dual_bounds=(FIXED_ALGORITHM_CONFIG["use_analytical_dual_bounds"]),
-                analytical_dual_bound_margin=(FIXED_ALGORITHM_CONFIG["analytical_dual_bound_margin"]),
-                effective_dual_bigM=effective_dual_bigM,
-                bound_cutoff=FIXED_ALGORITHM_CONFIG["bound_cutoff"],
-                cutoff_bound_tolerance=(FIXED_ALGORITHM_CONFIG["cutoff_bound_tolerance"]),
-            )
-
-            # ---------------------------------------------------------------------
-            # Decomposition
-            # ---------------------------------------------------------------------
-            logging.info(f"Starting Yue-KKT Decomposition Algorithm. Log: {log_path}")
-            logging.info(f"SP2 IIS-files will be saved to {run_dir / 'SP2_IIS'}")
-            
-            decomposition_config = {
-                key: value
-                for key, value in FIXED_ALGORITHM_CONFIG.items()
-                if key not in {"bigM_duals","analytical_dual_bound_margin"}     # both arguments are not within run_yue_decomposition, thatswhy filter them
-            }
-
             decomposition_solution = run_yue_decomposition(
                 **decomposition_config,
 
@@ -542,7 +552,7 @@ if __name__ == "__main__":
             logging.info(f"Machine-readable solution written to {json_path}")
 
         except Exception:
-            logging.exception(f"BENCHMARK RUN {run_number} / {n_instances} FAILED WITH AN EXCEPTION: {instance_file}")
+            logging.exception("CALIBRATION RUN FAILED WITH AN EXCEPTION.")
             # Continue with the next configuration.
             continue
 
@@ -552,5 +562,5 @@ if __name__ == "__main__":
             logging.shutdown()
 
     print("\n" + "#" * 80)
-    print("BIG-M BENCHMARK STUDY FINISHED")
+    print("CALIBRATION STUDY FINISHED")
     print("#" * 80)

@@ -646,30 +646,29 @@ def plot_instance_network(
 # ============================================================
 
 if __name__ == "__main__":
-    import argparse
+    # instance_sizeclass = "medium"
+    # instance_regime = "balanced"
+    # seed = "007"
 
-    # parser = argparse.ArgumentParser(description="Plot a synthetic waste-management instance from JSON.")
-    # parser.add_argument("json_path", type=str, help="Path to instance JSON file")
-    # parser.add_argument("--output-stem", type=str, default=None, help="Output path without extension")
-    # parser.add_argument("--labels", action="store_true", help="Show labels I1,L1,C1,...")
-    # args = parser.parse_args()
+    sizes = ["small", "medium", "large"]
+    regimes = ["balanced", "incDom", "cemDom"]
+    seeds = ["007", "019", "037", "061", "089"]
 
-    instance_sizeclass = "medium"
-    instance_regime = "balanced"
-    seed = 19
-    
-    instance_path = Path(__file__).parent / "Instances_CaseStudy_V3" / instance_sizeclass / instance_regime
-    instance_file = instance_path / f"TI_{instance_sizeclass[0].upper()}_{instance_regime}_S0{seed}.json"
+    for seed in seeds:
+        for instance_regime in regimes:
+            for instance_sizeclass in sizes:
+                instance_path = Path(__file__).parent / "Instances_CaseStudy_V3" / instance_sizeclass / instance_regime
+                instance_file = instance_path / f"TI_{instance_sizeclass[0].upper()}_{instance_regime}_S{seed}.json"
 
-    output_path = Path(__file__).parent / "figures" / f"TI_{instance_sizeclass[0].upper()}_{instance_regime}_S0{seed}"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path = Path(__file__).parent / "figures" / instance_sizeclass / instance_regime /f"TI_{instance_sizeclass[0].upper()}_{instance_regime}_S{seed}"
+                output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    png_path, pdf_path = plot_instance_network(
-        json_path=instance_file,
-        output_stem=output_path,
-        show_labels=False,
-    )
+                png_path, pdf_path = plot_instance_network(
+                    json_path=instance_file,
+                    output_stem=output_path,
+                    show_labels=False,
+                )
 
-    print(f"Saved PNG: {png_path}")
-    print(f"Saved PDF: {pdf_path}")
+                print(f"Saved PNG: {png_path}")
+                print(f"Saved PDF: {pdf_path}")
     #endregion
